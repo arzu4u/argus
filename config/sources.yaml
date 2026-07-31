@@ -1,0 +1,37 @@
+# Argus source watchlist
+# category: general | security  — drives which entities get severity scoring
+#
+# Hacker News is disabled by default: generic tech news doesn't serve
+# a security-operations focus, and its unstructured, wildly varied
+# vocabulary is where the regex-based extractor produces the most
+# noise ("According", "ASD" style false positives). Security-focused
+# OSINT (Krebs, vendor advisories) stays enabled — that's real threat
+# intelligence, not generic news, even though both used to be filed
+# under the same "OSINT" label. Re-enable Hacker News (set enabled:
+# true) if you want general-tech signal back.
+
+sources:
+  - name: Hacker News
+    url: https://news.ycombinator.com
+    kind: web
+    category: general
+    weight: 0.4
+    enabled: false
+
+  - name: Krebs on Security
+    url: https://krebsonsecurity.com
+    kind: web
+    category: security
+    weight: 0.9
+
+  - name: CISA Advisories
+    url: https://www.cisa.gov/news-events/cybersecurity-advisories
+    kind: web
+    category: security
+    weight: 1.0
+
+  - name: NVD CVE Feed
+    url: https://services.nvd.nist.gov/rest/json/cves/2.0
+    kind: cve_api
+    category: security
+    weight: 1.0

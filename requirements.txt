@@ -1,0 +1,11 @@
+beautifulsoup4
+chromadb
+langgraph
+lxml
+networkx
+pandas
+pydantic
+PyYAML
+reportlab
+requests
+streamlit

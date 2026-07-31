@@ -1,0 +1,29 @@
+# Virtual environment
+venv/
+
+# AI assistant local configuration
+.agents/
+.claude/
+
+# Environment variables
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Runtime data
+data/*.db
+data/*.sqlite
+data/*.sqlite3
+data/*.json
+data/*.pdf
+!data/.gitkeep
+
+# Caches
+.pytest_cache/
+.mypy_cache/
+
+# OS files
+.DS_Store
