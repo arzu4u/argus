@@ -276,6 +276,7 @@ with st.sidebar:
     do_cves = st.button("🛡 CVEs", use_container_width=True)
     do_trending = st.button("📈 Trending", use_container_width=True)
     do_triage = st.button("⭐ Priority Feed", use_container_width=True)
+    do_forecast = st.button("🔮 Forecast", use_container_width=True)
 
     st.divider()
     with st.expander("⚙ Settings", expanded=False):
@@ -340,6 +341,10 @@ if do_trending:
             "trending": service.get_trending(top_n=10, window_days=7),
             "new_entities": service.get_new_entities(window_days=1),
         }
+
+if do_forecast:
+    st.session_state.active_panel = "forecast"
+    st.session_state.panel_data.setdefault("forecast", {"ready": True})
 
 if do_triage:
     st.session_state.active_panel = "triage"
@@ -583,6 +588,73 @@ elif panel == "trending" and data:
                 import pandas as pd
                 df = pd.DataFrame(history["daily_counts"]).set_index("day")
                 st.bar_chart(df)
+
+elif panel == "forecast":
+    from core.forecast import percent
+    from core.match import mentions
+
+    @st.cache_data(ttl=3600, show_spinner="Calculating...")
+    def kev_forecast(days: int) -> dict:
+        return service.get_forecast(days)
+
+    st.subheader("🔮 How likely is it?")
+    own_table = st.radio("Question", ["New exploited holes, by maker", "My own table"], horizontal=True) == "My own table"
+    days = st.selectbox("Look ahead (days)", [7, 14, 30, 60, 90], index=2)
+    forecast_result = None
+    if own_table:
+        st.caption("A CSV file. Either cases: `date, outcome` (yes / no / empty = please forecast), or events: `date, event`. "
+                   "If wanted also `who`. Every other column of a table of cases is a fact.")
+        table = st.file_uploader("Table", type="csv")
+        target = st.text_input("With events: which event to forecast?")
+        if table:
+            try:
+                forecast_result = service.get_forecast_from_table(table.getvalue().decode("utf-8-sig"), days, target or None)
+                st.markdown(f"**Question:** {forecast_result['question']}")
+            except UnicodeDecodeError:
+                st.error("The file is not saved as UTF-8.")
+            except ValueError as e:
+                st.error(str(e))
+    else:
+        forecast_result = kev_forecast(days)
+        st.markdown(f"Will CISA add a hole of this maker to its list of really exploited ones within **{days} days** after {forecast_result['as_of']}?")
+        if forecast_result["list_problem"]:
+            st.warning(forecast_result["list_problem"])
+
+    if forecast_result:
+        for w in forecast_result["warnings"]:
+            st.warning(w)
+        if not forecast_result["ok"]:
+            st.info(forecast_result["problem"])
+        else:
+            shown = forecast_result["forecasts"]
+            find = st.text_input("Only these (comma-separated)", ", ".join(watchlist))
+            wanted = [w.strip() for w in find.split(",") if w.strip()]
+            if wanted:
+                shown = [f for f in shown if any(mentions(w, f["who"]) for w in wanted)]
+                missing = [w for w in wanted if not any(mentions(w, f["who"]) for f in shown)]
+                if missing:
+                    st.caption("No history here, so no forecast: " + ", ".join(missing))
+            st.dataframe([{
+                "Who": f["who"], "Chance": percent(f["p"]), "Until": f["until"],
+                "Happened before": f"{f['own']['happened']} of {f['own']['cases']} periods" if f["own"]["cases"] else "no history",
+                "Forecasts like this came true": f"{f['band']['happened']} of {f['band']['cases']}" if f["band"] else "never tested",
+                "Why": "; ".join(f"{r['fact']} = {r['value']} {r['effect']} it" for r in f["reasons"]) or "its own history",
+            } for f in shown[:None if wanted else 25]], use_container_width=True, hide_index=True)
+            st.caption(f"On average: {percent(forecast_result['average'])}. A chance is not a promise: of ten forecasts with 30%, about three should come true.")
+
+            test = forecast_result["test"]
+            better = test["better"][test["method"]]
+            with st.expander("Can I trust it? Test on the past", expanded=True):
+                st.markdown(f"{test['cases']} forecasts from {test['since']} to {test['until']}, each made only with what was known on that day. "
+                            + (f"The error is **{better:.0%} smaller** than when everyone gets the average." if test["method"] != "average"
+                               else "**Nothing was clearly better than the average.**"))
+                st.dataframe([{"It said": f"{b['from']:.0%} to {b['to']:.0%}", "Cases": b["cases"], "It happened": b["happened"],
+                               "In percent": f"{b['happened'] / b['cases']:.0%}"} for b in test["bands"]], hide_index=True)
+            log = forecast_result.get("log")
+            if log:
+                st.caption(f"Logbook: {log['written']} forecasts from {log['days']} days written down, {log['judged']} judged. "
+                           + (f"Expected {log['expected']:.0f}, happened {log['happened']}." if log["judged"]
+                              else f"The first result is known after {log['next']}." if log["next"] else ""))
 
 if panel is None and not search_query:
     st.subheader("Today")

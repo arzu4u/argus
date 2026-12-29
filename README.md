@@ -65,6 +65,14 @@ and after that the last copy on this computer, with a note.
 
 ---
 
+### Forecast
+
+`python3 cli.py forecast` says how likely it is that a maker gets a new exploited hole in the next 30 days, from CISA's list.
+With `--file` it answers a yes/no question from your own table. It learns only from what was known on each day, shows its test on
+the past, refuses when there is too little data, and writes its forecasts down to check them later. No AI, no key.
+
+---
+
 ### Historical Intelligence
 
 Every fetch is stored in SQLite instead of replacing previous results.

@@ -207,6 +207,63 @@ def cmd_exploited(args):
         print(f"    {e['description'][:220]}\n")
 
 
+def _print_test(result: dict) -> None:
+    from core.forecast import percent
+    test = result["test"]
+    print(f"Test on the past ({test['since']} to {test['until']}): {test['cases']} forecasts, it happened {test['happened']} times.")
+    print(f"  Method used: {test['method']}. Its error is {abs(test['better'][test['method']]):.0%} smaller than when everyone gets the average."
+          if test["method"] != "average" else "  Method used: the average. Nothing else was clearly better.")
+    for name, better in test["better"].items():
+        if name != "average":
+            print(f"    {name:<9} {abs(better):.1%} {'smaller' if better >= 0 else 'LARGER'} error than the average")
+    print("  When it said:      it happened:")
+    for b in test["bands"]:
+        print(f"    {b['from']:>4.0%} to {b['to']:>4.0%}     {b['happened']} of {b['cases']} times ({b['happened'] / b['cases']:.0%})")
+
+
+def cmd_forecast(args):
+    from core.forecast import percent
+    from core.match import mentions
+    try:
+        if args.file:
+            result = service.get_forecast_from_table(Path(args.file).read_text(encoding="utf-8-sig"), args.days, args.target, args.as_of)
+            print(f"Question: {result['question']}\n")
+        else:
+            result = service.get_forecast(args.days)
+            print(f"Will CISA add a hole of this maker to its list of really exploited ones within {args.days} days after {result['as_of']}?\n")
+            if result["list_problem"]:
+                print(f"[!] {result['list_problem']}\n")
+    except (ValueError, OSError) as e:
+        raise SystemExit(f"[!] {e}")
+    for w in result["warnings"]:
+        print(f"[!] {w}\n")
+    if not result["ok"]:
+        print(result["problem"])
+        return
+    shown = result["forecasts"]
+    wanted = [m.strip() for m in args.who.split(",") if m.strip()]
+    if wanted:
+        shown = [f for f in shown if any(mentions(m, f["who"]) for m in wanted)]
+        for m in wanted:
+            if not any(mentions(m, f["who"]) for f in shown):
+                print(f"{m}: no history here, so no forecast.")
+    for f in shown[:None if wanted else args.top]:
+        own = f"happened in {f['own']['happened']} of {f['own']['cases']} earlier periods" if f["own"]["cases"] else "no history of its own"
+        print(f"{percent(f['p']):>9}  {f['who']}  (until {f['until']}; {own})")
+        for r in f["reasons"]:
+            print(f"             {r['effect']} it: {r['fact']} = {r['value']}")
+    print(f"\nOn average: {percent(result['average'])}\n")
+    _print_test(result)
+    log = result.get("log")
+    if log:
+        print(f"\nLogbook: {log['written']} forecasts from {log['days']} days written down, {log['judged']} judged.")
+        if log["judged"]:
+            print(f"  Expected {log['expected']:.0f}, happened {log['happened']}."
+                  + (f" Error {abs(log['better']):.0%} {'smaller' if log['better'] >= 0 else 'LARGER'} than the average." if log["better"] is not None else ""))
+        elif log["next"]:
+            print(f"  The first result is known after {log['next']}.")
+
+
 def cmd_triage(args):
     from core.triage import build_triage
     watchlist = [w.strip() for w in args.watchlist.split(",")] if args.watchlist else []
@@ -297,6 +354,15 @@ def build_parser():
     p_exploited.add_argument("--days", type=int, default=7, help="Look back this many days (default: 7)")
     p_exploited.set_defaults(func=cmd_exploited)
 
+    p_forecast = sub.add_parser("forecast", help="How likely is it: new exploited holes by maker, or a question from your own table")
+    p_forecast.add_argument("--days", type=int, default=30, help="Look ahead this many days (default: 30)")
+    p_forecast.add_argument("--who", default="", help="Only these, e.g. 'Fortinet,Cisco'")
+    p_forecast.add_argument("--top", type=int, default=15, help="Show the likeliest N (default: 15)")
+    p_forecast.add_argument("--file", default=None, help="Your own table (CSV), see HELP.md")
+    p_forecast.add_argument("--target", default=None, help="With a table of events: which event to forecast")
+    p_forecast.add_argument("--as-of", default=None, help="With a table of events: the day up to which it is complete, e.g. 2026-12-29")
+    p_forecast.set_defaults(func=cmd_forecast)
+
     p_triage = sub.add_parser("triage", help="Morning triage: what should I care about today")
     p_triage.add_argument("--hours", type=int, default=24, help="CVE lookback window (default: 24)")
     p_triage.add_argument("--top", type=int, default=3, help="How many to surface per category (default: 3)")
@@ -306,7 +372,10 @@ def build_parser():
     return parser
 
 
-if __name__ == "__main__":
-    parser = build_parser()
-    args = parser.parse_args()
+def main(argv: list[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
     args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -214,3 +214,48 @@ classifier — an entity with no keyword match honestly lands in
   and retry.
 - `ImportError` on `langgraph` in `brief` → check `pip show langgraph`
   installed correctly; some older pip versions need `pip install -U pip` first.
+
+---
+
+## Forecast: how likely is it?
+
+```bash
+python3 cli.py forecast                                  # new exploited holes in the next 30 days, by maker
+python3 cli.py forecast --who "Fortinet,Cisco" --days 90
+python3 cli.py forecast --file cases.csv                 # your own table
+python3 cli.py forecast --file events.csv --target shutdown --days 30
+```
+
+In the page: button **Forecast**. It costs nothing, needs no key and no AI.
+
+**Your own table, kind 1: cases.** One line for each case. An empty outcome means "please forecast this one".
+`who` and `known_on` (the day the outcome was known, else date + days) may be left out. All other columns are facts.
+
+```
+date,who,strike_called,fuel_price,outcome
+2024-03-01,Pune,yes,104,no
+2024-03-02,Nagpur,no,,yes
+2026-12-29,Pune,yes,110,
+```
+
+**Kind 2: events.** One line for each thing that happened; the question is given with `--target`.
+If the list is complete up to a later day than its last event, say so with `--as-of`.
+
+```
+date,who,event
+2024-03-01,Pune,strike
+2024-03-09,Pune,shutdown
+```
+
+What to know:
+
+* Empty is "not known", never "no".
+* Write only facts that were known on that date. A fact added later gives the answer away; the test then looks far too good.
+* At least 20 times yes and 20 times no are needed, and more to test it. With less, no number is given.
+* Rare events with few cases (a war, a crash) cannot be forecast this way. No method can learn them from five examples.
+* Three methods compete on the past: the average, the own past, all facts. A complicated one is used only when it is clearly better.
+* A fact that raises the chance is a sign, not a cause.
+* Every forecast about makers is written into `data/forecasts.db`, at most once a week, and judged when its time is over.
+
+Limits of the question about makers: it covers only makers already on CISA's list, it says nothing about which product or how bad,
+and "added to the list" is the day CISA wrote it down, not the day of the attack. Makers with many products come up more often.

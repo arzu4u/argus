@@ -5,6 +5,8 @@ New:
 - `kind: rss` in `config/sources.yaml`. Krebs is read as a feed now, so each article is separate and has its link.
 - Watchlist also looks at CVEs, not only at news.
 - Optional: `NVD_API_KEY` (faster), `GEMINI_MODEL`.
+- Forecast: `cli.py forecast`, button in the page. By maker from CISA's list, or a yes/no question from your own table. Test on the
+  past 2022 to 2026, 30 days ahead: error 21% smaller than giving everyone the average. The maker's own past does nearly all of it.
 - Tests: `python3 -m pytest`
 
 | Flaw | Fixed |

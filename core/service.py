@@ -8,6 +8,7 @@ If a bug needs fixing or a rule changes, it changes once, here.
 """
 from __future__ import annotations
 import json
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -132,6 +133,45 @@ def get_exploited(days: int = 7) -> dict:
     return {"problem": problem, "cves": [{
         "id": i, "description": f"{e['product']}: {e['description']}", "severity": "UNKNOWN", "score": None, "published": None,
         "cwe_ids": e["cwe_ids"], "affected_products": [e["product"]], "exploited": e, "epss": chance.get(i)} for i, e in recent]}
+
+
+def get_forecast(days: int = 30) -> dict:
+    """How likely is it that CISA adds a hole of a maker to its list of really exploited ones in the next `days` days?
+    For every maker that is already on the list. Also writes the forecasts down and judges the older ones.
+    CISA's mark for ransomware is not used: it is added later, so in a test on the past it would give answers away."""
+    from connectors.exploited_connector import copy_from, load_kev
+    from core import forecast, forecast_log
+    if not 7 <= days <= 180:
+        raise ValueError("Choose 7 to 180 days.")
+    known, problem = load_kev()
+    today = datetime.now(timezone.utc).date().isoformat()
+    as_of = (copy_from() or today) if problem else today         # an old copy knows nothing about the days since
+    makers: dict[str, list[str]] = {}
+    for e in known.values():
+        if e["maker"]:
+            makers.setdefault(e["maker"], []).append(e["added"])
+    events = [(forecast.day(d), who, "exploited") for who, dates in makers.items() for d in dates]
+    result = forecast.forecast(forecast.rows_from_events(events, "exploited", days, forecast.day(as_of)))
+    question, log = f"kev/{days}", None
+    try:
+        if result["ok"]:
+            forecast_log.write_down(question, as_of, result)
+        if known:
+            forecast_log.settle(question, makers, as_of)
+        log = forecast_log.score(question)
+    except sqlite3.Error as e:
+        result["warnings"].append(f"The logbook of forecasts could not be used. {type(e).__name__}: {e}")
+    return {**result, "list_problem": problem, "as_of": as_of, "days": days, "log": log}
+
+
+def get_forecast_from_table(text: str, days: int = 30, target: str | None = None, as_of: str | None = None) -> dict:
+    """The same for a table of your own, see core/forecast.py. A ValueError says what is wrong with the table."""
+    from core import forecast
+    rows, question, notes = forecast.rows_from_csv(text, days, target, as_of)
+    result = forecast.forecast(rows)
+    if result["ok"] and not result["forecasts"]:
+        notes.append("Nothing to forecast: every line has an outcome. Leave the outcome empty in the lines you ask about.")
+    return {**result, "warnings": notes + result["warnings"], "question": question}
 
 
 def get_alerts(hours: int = 24, threshold: str = "HIGH", watchlist: list[str] | None = None) -> dict:
