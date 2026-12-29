@@ -9,8 +9,16 @@ from __future__ import annotations
 STARS = {"Critical": "🔴", "High": "🟠", "Medium": "🟡", "Low": "🟢"}
 
 
+def _exploited_text(x: dict) -> str:
+    return (f"added {x['added']}" + (f", fix by {x['due']}" if x.get("due") else "")
+            + (", used in ransomware attacks" if x.get("ransomware") else "") + f": {x['detail']}")
+
+
 def to_markdown(brief: dict) -> str:
     lines = ["# Argus Threat Brief", "", f"**Generated:** {brief['generated_at']}", ""]
+
+    for note in brief.get("notes", []):
+        lines += [f"**Incomplete:** {note}", ""]
 
     lines.append("## Executive Summary")
     s = brief["summary"]
@@ -51,6 +59,12 @@ def to_markdown(brief: dict) -> str:
             lines.append(f"**Recommendation:** {f.get('recommended_action', 'n/a')}")
             lines.append("")
 
+    if brief.get("exploited"):
+        lines.append("## Used by attackers now (CISA)")
+        for x in brief["exploited"]:
+            lines.append(f"- **{x['id']}** {_exploited_text(x)}")
+        lines.append("")
+
     if brief["cve_alerts"]:
         lines.append("## CVE Alerts")
         for a in brief["cve_alerts"]:
@@ -81,12 +95,14 @@ def to_markdown(brief: dict) -> str:
 
 
 def to_html(brief: dict) -> str:
-    md_body = to_markdown(brief)
+    import html as _html
+    md_body = _html.escape(to_markdown(brief), quote=False)       # titles and descriptions come from the internet
     # Minimal, dependency-free markdown->html for our own known structure
     # (headers, bold, bullets) rather than pulling in a full md parser.
     import re
     html_lines = []
     for line in md_body.split("\n"):
+        line = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", line)
         if line.startswith("### "):
             html_lines.append(f"<h3>{line[4:]}</h3>")
         elif line.startswith("## "):
@@ -98,7 +114,6 @@ def to_html(brief: dict) -> str:
         elif line.strip() == "":
             html_lines.append("<br>")
         else:
-            line = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", line)
             html_lines.append(f"<p>{line}</p>")
 
     body = "\n".join(html_lines)
@@ -123,10 +138,20 @@ def to_pdf_bytes(brief: dict) -> bytes:
     the dashboard (one-click download, no disk write needed) use this
     same function, not two separate PDF-building code paths."""
     import io
+    from html import escape
     from reportlab.lib.pagesizes import letter
     from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, ListFlowable, ListItem
     from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
     from reportlab.lib import colors
+
+    def clean(value):
+        """Every text escaped: reportlab reads "<" as a tag and stops at an unknown one."""
+        if isinstance(value, str):
+            return escape(value, quote=False)
+        if isinstance(value, dict):
+            return {k: clean(v) for k, v in value.items()}
+        return [clean(v) for v in value] if isinstance(value, (list, tuple)) else value
+    brief = clean(brief)
 
     styles = getSampleStyleSheet()
     styles.add(ParagraphStyle(name="FindingHeader", fontSize=13, textColor=colors.HexColor("#bb3333"),
@@ -137,6 +162,7 @@ def to_pdf_bytes(brief: dict) -> bytes:
     story = [Paragraph("Argus Threat Brief", styles["Title"]),
              Paragraph(f"Generated: {brief['generated_at']}", styles["Normal"]),
              Spacer(1, 12)]
+    story += [Paragraph(f"<b>Incomplete:</b> {note}", styles["Normal"]) for note in brief.get("notes", [])]
 
     s = brief["summary"]
     b = brief.get("summary_breakdown", {})
@@ -176,12 +202,20 @@ def to_pdf_bytes(brief: dict) -> bytes:
             story.append(Paragraph(f"Recommendation: {f.get('recommended_action', 'n/a')}", styles["Normal"]))
             story.append(Spacer(1, 8))
 
+    if brief.get("exploited"):
+        story.append(Paragraph("Used by attackers now (CISA)", styles["Heading2"]))
+        story.append(ListFlowable([ListItem(Paragraph(f"<b>{x['id']}</b> {_exploited_text(x)}", styles["Normal"])) for x in brief["exploited"]]))
+
     if brief["cve_alerts"]:
         story.append(Paragraph("CVE Alerts", styles["Heading2"]))
         story.append(ListFlowable([
             ListItem(Paragraph(f"[{a['severity']}] {a['id']} — {a['detail']}", styles["Normal"]))
             for a in brief["cve_alerts"]
         ]))
+
+    if brief["watchlist_hits"]:
+        story.append(Paragraph("Watchlist Hits", styles["Heading2"]))
+        story.append(ListFlowable([ListItem(Paragraph(f"{w['entity']}: {w['detail']}", styles["Normal"])) for w in brief["watchlist_hits"]]))
 
     if brief["graph_highlights"]:
         story.append(Paragraph("Trending / Most-Connected", styles["Heading2"]))

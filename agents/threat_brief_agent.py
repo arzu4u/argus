@@ -7,8 +7,8 @@ from __future__ import annotations
 from typing import TypedDict
 from langgraph.graph import StateGraph, END
 
-from argus.core.graph import KnowledgeGraph
-from argus.core.alerts import check_cves, check_watchlist, Alert
+from core.graph import KnowledgeGraph
+from core.alerts import check_cves, check_watchlist, Alert
 
 
 class ArgusState(TypedDict):

@@ -1,6 +1,4 @@
 beautifulsoup4
-chromadb
-langgraph
 lxml
 networkx
 pandas
@@ -9,3 +7,6 @@ PyYAML
 reportlab
 requests
 streamlit
+
+# Only for agents/threat_brief_agent.py, which the command and the page do not use:
+# langgraph

@@ -77,13 +77,9 @@ Ranks CVEs and entities by signals Argus genuinely has — CVSS severity/
 score, watchlist matches, source corroboration, new/rising entities
 from the history store — and gives real reasons per item, not a vibe.
 
-**Deliberately does NOT claim two things a lot of triage tools imply
-for free:** whether an exploit exists in the wild, and whether
-something resembles a past incident. Both would need real data this
-doesn't have yet (a CISA KEV feed, a similarity method) — rather than
-have the model assert them convincingly, the output says so plainly
-under "known gaps." If you want those, they're real, separately-scoped
-features to build, not free upgrades to this command.
+**Not claimed:** whether a new hole resembles a past incident. Argus has no method for that yet and says so,
+rather than letting a model guess. Which holes attackers really use is known: it comes from CISA's KEV list
+(`python3 cli.py exploited`) and from EPSS.
 
 ### `trending` — what's new or rising, from persisted fetch history
 ```bash

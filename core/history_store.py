@@ -19,7 +19,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-DB_PATH = Path("data/history.db")
+DB_PATH = Path(__file__).resolve().parents[1] / "data" / "history.db"
 
 
 def _connect() -> sqlite3.Connection:
@@ -147,7 +147,8 @@ def get_trend(entity_name: str, window_days: int = 7) -> dict:
         if older_count == 0 and recent_count == 0:
             return {"entity": entity_name, "trend": "stable", "reason": "no mentions in this window"}
         if older_count == 0:
-            return {"entity": entity_name, "trend": "rising", "reason": "no prior mentions, now active"}
+            return {"entity": entity_name, "trend": "rising", "reason": "seen before, silent in the prior period, now back",
+                    "recent_count": recent_count, "older_count": 0, "ratio": None}
 
         ratio = recent_count / older_count
         if ratio > 1.3:
@@ -167,19 +168,26 @@ def get_trending(top_n: int = 10, window_days: int = 7) -> list[dict]:
     across everything with enough history to compute a real trend
     (skips "new"/"insufficient_data" — those aren't a ranking, they're
     a different category, surfaced separately by get_new_entities)."""
+    now = datetime.now(timezone.utc)
+    start = (now - timedelta(days=window_days)).isoformat()
+    middle = (now - timedelta(days=window_days / 2)).isoformat()
     conn = _connect()
     try:
-        names = [r[0] for r in conn.execute("SELECT DISTINCT entity_name FROM observations").fetchall()]
+        rows = conn.execute(
+            """SELECT entity_name, SUM(observed_at >= ?) AS recent, SUM(observed_at >= ? AND observed_at < ?) AS older
+               FROM observations GROUP BY entity_name HAVING COUNT(*) >= 2 AND MIN(observed_at) < ? AND recent > 1.3 * older""",
+            (middle, start, middle, middle)).fetchall()
     finally:
         conn.close()
+    found = [{"entity": name, "trend": "rising", "recent_count": recent, "older_count": older,
+              "ratio": round(recent / older, 2) if older else None} for name, recent, older in rows]
+    found.sort(key=lambda t: (-(t["recent_count"] / max(t["older_count"], 1)), t["entity"]))
+    return found[:top_n]
 
-    results = []
-    for name in names:
-        t = get_trend(name, window_days=window_days)
-        if t["trend"] == "rising":
-            results.append(t)
-    results.sort(key=lambda t: t.get("ratio", 0), reverse=True)
-    return results[:top_n]
+
+def describe_rise(t: dict) -> str:
+    counts = f"{t['recent_count']} recent, {t['older_count']} before"
+    return f"back after a silence ({counts})" if t.get("ratio") is None else f"{t['ratio']}x ({counts})"
 
 
 def get_new_entities(window_days: int = 1) -> list[str]:

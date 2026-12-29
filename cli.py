@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 
 from core import service
+from core.history_store import describe_rise
 
 STARS = {"Critical": "★★★★★", "High": "★★★★☆", "Medium": "★★★☆☆", "Low": "★★☆☆☆"}
 
@@ -41,7 +42,7 @@ def _print_should_i_care(enriched: list[dict]) -> None:
 def _resolve_output(user_path: str | None, default_name: str) -> str:
     path = Path(user_path) if user_path else Path(default_name)
     if path.parent == Path("."):
-        path = Path("data") / path
+        path = Path(__file__).resolve().parent / "data" / path
     path.parent.mkdir(parents=True, exist_ok=True)
     return str(path)
 
@@ -64,11 +65,13 @@ def cmd_cves(args):
     if args.json:
         print(json.dumps(cves, indent=2))
         return
+    cves.sort(key=lambda c: (c.get("exploited") is None, -(c["score"] or 0)))
     if not cves:
         print(f"No CVEs published in the last {args.hours}h.")
         return
     for c in cves:
-        print(f"[{c['severity']:>8}] {c['id']}  score={c['score']}")
+        score = "none yet" if c["score"] is None else c["score"]
+        print(f"[{c['severity']:>8}] {c['id']}  score={score}" + ("  USED BY ATTACKERS" if c.get("exploited") else ""))
         print(f"           {c['description'][:100]}")
 
 
@@ -166,7 +169,7 @@ def cmd_trending(args):
             print(f"    {d['day']}: {d['count']}")
         trend = service.get_trend(args.entity, window_days=args.window)
         print(f"  Trend ({args.window}d window): {trend['trend']}", end="")
-        if "ratio" in trend:
+        if trend.get("ratio") is not None:
             print(f" (ratio {trend['ratio']}x — {trend['recent_count']} recent vs {trend['older_count']} prior)")
         else:
             print()
@@ -189,7 +192,19 @@ def cmd_trending(args):
         return
     print(f"Top {len(trending)} rising entities (last {args.window} days vs prior {args.window} days):")
     for t in trending:
-        print(f"  {t['entity']}: {t['ratio']}x  ({t['recent_count']} recent vs {t['older_count']} prior)")
+        print(f"  {t['entity']}: {describe_rise(t)}")
+
+
+def cmd_exploited(args):
+    result = service.get_exploited(days=args.days)
+    if result["problem"]:
+        print(f"[!] {result['problem']}\n")
+    print(f"Added to CISA's list of exploited holes in the last {args.days} days: {len(result['cves'])}\n")
+    for c in result["cves"]:
+        e = c["exploited"]
+        print(f"{c['id']}  {e['product']}" + ("  RANSOMWARE" if e["ransomware"] else ""))
+        print(f"    added {e['added']}, fix by {e['due']}" + (f", EPSS {c['epss']:.0%}" if c["epss"] is not None else ""))
+        print(f"    {e['description'][:220]}\n")
 
 
 def cmd_triage(args):
@@ -199,6 +214,9 @@ def cmd_triage(args):
 
     if result["cve_fetch_error"]:
         print(f"[!] CVE fetch failed, continuing without it: {result['cve_fetch_error']}\n")
+    for problem in (result["exploited_error"], result["history_error"]):
+        if problem:
+            print(f"[!] {problem}\n")
 
     print(f"Investigate these {len(result['investigate_cves'])} "
           f"(ignoring {result['deprioritized_cve_count']} lower-priority):\n")
@@ -274,6 +292,10 @@ def build_parser():
     p_trending.add_argument("--new", action="store_true", help="Show only genuinely new entities, not a rising ranking")
     p_trending.add_argument("--entity", default=None, help="Show full history for one specific entity by name")
     p_trending.set_defaults(func=cmd_trending)
+
+    p_exploited = sub.add_parser("exploited", help="Holes that attackers really use, newest first (CISA KEV)")
+    p_exploited.add_argument("--days", type=int, default=7, help="Look back this many days (default: 7)")
+    p_exploited.set_defaults(func=cmd_exploited)
 
     p_triage = sub.add_parser("triage", help="Morning triage: what should I care about today")
     p_triage.add_argument("--hours", type=int, default=24, help="CVE lookback window (default: 24)")

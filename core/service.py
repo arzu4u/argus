@@ -8,9 +8,10 @@ If a bug needs fixing or a rule changes, it changes once, here.
 """
 from __future__ import annotations
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-ENTITIES_FILE = Path("data/entities.json")
+ENTITIES_FILE = Path(__file__).resolve().parents[1] / "data" / "entities.json"
 
 
 def load_entities() -> list[dict]:
@@ -40,17 +41,23 @@ def fetch_sources(category: str | None = None, enrich: bool = False,
     sources = load_sources()
     if category:
         sources = [s for s in sources if s.category == category]
-    sources = [s for s in sources if s.kind == "web"]  # only web wired up so far
+    sources = [s for s in sources if s.kind in ("web", "rss")]
 
     all_entities = []
     for source in sources:
         log.append(f"Fetching: {source.name} ({source.url})")
         try:
-            page = conn.collect(source.url)
+            pages = conn.collect_feed(source.url) if source.kind == "rss" else [conn.collect(source.url)]
         except Exception as e:
             log.append(f"  [!] Failed: {e}")
             continue
-        entities = conn.extract_entities(page["text"], source=source.name)
+        entities = []
+        for number, page in enumerate(pages):
+            for e in conn.extract_entities(page["text"], source=source.name):
+                # Far apart, so that the graph never links names of two different articles.
+                entities.append({**e, "position": e["position"] + number * 1_000_000, "url": page["url"]})
+        if not entities:
+            log.append("  [!] The page was read, but nothing was found in it. Its layout may have changed.")
         for e in entities:
             e["source_weight"] = source.weight
         log.append(f"  -> {len(entities)} entities extracted")
@@ -105,13 +112,31 @@ def fetch_sources(category: str | None = None, enrich: bool = False,
 
 
 def get_cves(hours: int = 24) -> list[dict]:
+    """New CVEs. "exploited" is CISA's entry or None, "epss" the chance of exploitation or None."""
     from connectors.cve_connector import CVEConnector
-    return CVEConnector().collect(since_hours=hours)
+    from connectors.exploited_connector import load_epss, load_kev
+    cves = CVEConnector().collect(since_hours=hours)
+    known, _ = load_kev()
+    chance, _ = load_epss([c["id"] for c in cves])
+    return [{**c, "exploited": known.get(c["id"]), "epss": chance.get(c["id"])} for c in cves]
+
+
+def get_exploited(days: int = 7) -> dict:
+    """Holes that CISA added to its list of really exploited ones in the last days. They are often older CVEs,
+    which a look at new CVEs never shows. Returns {"cves": [...], "problem": str or None}."""
+    from connectors.exploited_connector import load_epss, load_kev
+    known, problem = load_kev()
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
+    recent = sorted(((i, e) for i, e in known.items() if e["added"] >= since), key=lambda x: (x[1]["added"], x[0]), reverse=True)
+    chance, _ = load_epss([i for i, _ in recent])
+    return {"problem": problem, "cves": [{
+        "id": i, "description": f"{e['product']}: {e['description']}", "severity": "UNKNOWN", "score": None, "published": None,
+        "cwe_ids": e["cwe_ids"], "affected_products": [e["product"]], "exploited": e, "epss": chance.get(i)} for i, e in recent]}
 
 
 def get_alerts(hours: int = 24, threshold: str = "HIGH", watchlist: list[str] | None = None) -> dict:
     """Returns {"alerts": [Alert, ...], "cves": [dict, ...], "log": [str, ...]}."""
-    from core.alerts import check_cves, check_watchlist
+    from core.alerts import check_cves, check_exploited, check_watchlist, check_watchlist_cves
 
     log = []
     try:
@@ -119,9 +144,21 @@ def get_alerts(hours: int = 24, threshold: str = "HIGH", watchlist: list[str] | 
     except Exception as e:
         log.append(f"[!] CVE fetch failed, continuing without it: {e}")
         cves = []
-    alerts = check_cves(cves, threshold=threshold)
+    exploited = get_exploited(days=max(1, -(-hours // 24)))
+    if exploited["problem"]:
+        log.append(f"[!] {exploited['problem']}")
+    alerts = check_exploited(exploited["cves"])
+    done = {a.subject for a in alerts}
+    alerts += [a for a in check_cves(cves, threshold=threshold) if a.subject not in done]
+    unrated = sum(c["severity"] == "UNKNOWN" for c in cves)
+    if unrated:
+        log.append(f"{unrated} of {len(cves)} new CVEs have no rating yet, so the threshold cannot judge them.")
 
-    watchlist = watchlist or []
+    watchlist = [w for w in watchlist or [] if w.strip()]
+    if watchlist:
+        done = {a.subject for a in alerts}
+        alerts += [a for a in check_watchlist_cves(cves, watchlist) if a.subject not in done]
+    cves = cves + [c for c in exploited["cves"] if c["id"] not in {x["id"] for x in cves}]
     if watchlist:
         entities = load_entities()
         if not entities:

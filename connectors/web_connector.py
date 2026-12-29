@@ -46,6 +46,7 @@ STOPWORDS = {
 
 SKIP_TAGS = {"script", "style", "noscript", "nav", "header", "footer", "aside", "form"}
 
+# Compared with whole words of a class name: "site-nav" is a menu, "navy-report" is not.
 CHROME_KEYWORDS = {
     "nav", "menu", "footer", "header", "sidebar", "widget", "banner",
     "social", "share", "cookie", "subscribe", "breadcrumb", "skip-link",
@@ -58,8 +59,8 @@ CHROME_KEYWORDS = {
 def _is_chrome(tag) -> bool:
     classes = " ".join(tag.get("class", [])).lower()
     tag_id = (tag.get("id") or "").lower()
-    combined = f"{classes} {tag_id}"
-    return any(kw in combined for kw in CHROME_KEYWORDS)
+    words = f" {re.sub(r'[^a-z0-9]+', ' ', f'{classes} {tag_id}')} "
+    return any(f" {kw.replace('-', ' ')} " in words for kw in CHROME_KEYWORDS)
 
 
 def _clean_soup(soup: BeautifulSoup) -> BeautifulSoup:
@@ -68,7 +69,8 @@ def _clean_soup(soup: BeautifulSoup) -> BeautifulSoup:
     for tag in soup.find_all(True):
         if tag.name in ("html", "body") or not tag.parent:
             continue
-        if _is_chrome(tag):
+        # A frame such as <div class="content with-sidebar"> holds the article itself.
+        if _is_chrome(tag) and tag.name not in ("main", "article") and not tag.find(["main", "article"]):
             tag.decompose()
     return soup
 
@@ -77,11 +79,28 @@ class WebConnector:
     def validate(self) -> bool:
         return True
 
+    def collect_feed(self, url: str, max_items: int = 30, max_chars: int = 6000) -> list[dict]:
+        """The articles of an RSS or Atom feed: [{"title", "url", "text"}]."""
+        resp = requests.get(url, timeout=15, headers={"User-Agent": "Argus/0.2"})
+        resp.raise_for_status()
+        feed = BeautifulSoup(resp.content, "xml")
+        articles = []
+        for item in feed.find_all(["item", "entry"])[:max_items]:
+            def field(*names):
+                return next((t.get_text(" ", strip=True) for n in names if (t := item.find(n, recursive=False))), "")
+            body = BeautifulSoup(field("encoded", "content", "description", "summary"), "html.parser").get_text(" ", strip=True)
+            link = item.find("link", recursive=False)
+            articles.append({"title": field("title"), "url": (link.get("href") or link.get_text(strip=True)) if link else "",
+                             "text": f"{field('title')}. {body}"[:max_chars]})
+        if not articles:
+            raise ValueError("no articles found; is this address an RSS or Atom feed?")
+        return articles
+
     def collect(self, url: str, max_chars: int = 20000) -> dict:
-        resp = requests.get(url, timeout=15, headers={"User-Agent": "Argus/0.1"})
+        resp = requests.get(url, timeout=15, headers={"User-Agent": "Argus/0.2"})
         resp.raise_for_status()
 
-        soup = BeautifulSoup(resp.text, "html.parser")
+        soup = BeautifulSoup(resp.content, "html.parser")
         soup = _clean_soup(soup)
 
         main = soup.find("main") or soup.find("article") or soup

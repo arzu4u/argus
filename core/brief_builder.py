@@ -17,6 +17,8 @@ Schema (what build_brief() returns):
       "recommended_action": str, "trend": str
     }, ...
   ],
+  "notes": [str],            # what could not be loaded
+  "exploited": [{"id", "added", "due", "ransomware", "detail"}],   # CISA, last 7 days or more
   "cve_alerts": [{"id": str, "severity": str, "detail": str}],
   "watchlist_hits": [...],
   "graph_highlights": [[name, degree], ...],
@@ -28,7 +30,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-ENTITIES_FILE = Path("data/entities.json")
+ENTITIES_FILE = Path(__file__).resolve().parents[1] / "data" / "entities.json"
 IMPORTANCE_ORDER = {"Critical": 0, "High": 1, "Medium": 2, "Low": 3}
 
 
@@ -47,20 +49,26 @@ def _confidence(entity: dict) -> float:
 
 
 def build_brief(cve_hours: int = 24, watchlist: list[str] | None = None) -> dict:
-    from connectors.cve_connector import CVEConnector
-    from core.alerts import check_cves, check_watchlist
+    from core import service
+    from core.alerts import check_cves, check_watchlist, check_watchlist_cves
     from core.graph import KnowledgeGraph
 
     entities = json.loads(ENTITIES_FILE.read_text()) if ENTITIES_FILE.exists() else []
     watchlist = watchlist or []
+    notes = []
 
     try:
-        cves = CVEConnector().collect(since_hours=cve_hours)
+        cves = service.get_cves(hours=cve_hours)
     except Exception as e:
-        print(f"  [!] CVE fetch failed, continuing without it: {e}")
+        notes.append(f"New CVEs could not be loaded: {e}")
         cves = []
+    exploited = service.get_exploited(days=max(7, -(-cve_hours // 24)))
+    if exploited["problem"]:
+        notes.append(exploited["problem"])
     cve_alerts = check_cves(cves)
-    watchlist_hits = check_watchlist(entities, watchlist)
+    new_ids = {c["id"] for c in cves}
+    watchlist_hits = check_watchlist(entities, watchlist) + check_watchlist_cves(
+        cves + [c for c in exploited["cves"] if c["id"] not in new_ids], watchlist)
 
     kg = KnowledgeGraph()
     kg.build(entities)
@@ -126,6 +134,9 @@ def build_brief(cve_hours: int = 24, watchlist: list[str] | None = None) -> dict
         "summary": summary,
         "summary_breakdown": summary_breakdown,
         "findings": findings,
+        "notes": notes,
+        "exploited": [{"id": c["id"], "added": c["exploited"]["added"], "due": c["exploited"]["due"],
+                       "ransomware": c["exploited"]["ransomware"], "detail": c["description"]} for c in exploited["cves"]],
         "cve_alerts": [{"id": a.subject, "severity": a.severity, "detail": a.detail} for a in cve_alerts],
         "watchlist_hits": [{"entity": a.subject, "detail": a.detail} for a in watchlist_hits],
         "graph_highlights": graph_highlights,

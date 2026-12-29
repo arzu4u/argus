@@ -56,6 +56,15 @@ Builds an entity relationship graph using proximity-based co-occurrence instead 
 
 ---
 
+### Exploited Holes
+
+`python3 cli.py exploited` shows the holes that attackers really use, from CISA's KEV list, newest first. They are often
+older CVEs, which a look at new CVEs never shows. In the priority feed they come before every CVSS rating. The chance of
+exploitation (EPSS, by FIRST) is shown as well. Neither needs a key. If CISA's website refuses, its copy on GitHub is used,
+and after that the last copy on this computer, with a note.
+
+---
+
 ### Historical Intelligence
 
 Every fetch is stored in SQLite instead of replacing previous results.

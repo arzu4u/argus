@@ -20,7 +20,7 @@ import json
 import urllib.request
 import urllib.error
 
-MODEL = "gemini-2.5-flash-lite"
+MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash-lite")
 API_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
 
 SYSTEM_PROMPT = """You assess whether a non-expert reader should care
@@ -76,9 +76,9 @@ def enrich_entity(entity: dict) -> dict:
     }).encode()
 
     req = urllib.request.Request(
-        f"{API_URL}?key={api_key}",
+        API_URL,
         data=payload,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},  # not in the address: addresses end up in logs
     )
     try:
         with urllib.request.urlopen(req, timeout=20) as resp:
@@ -86,7 +86,12 @@ def enrich_entity(entity: dict) -> dict:
         text = data["candidates"][0]["content"]["parts"][0]["text"]
         text = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
         parsed = json.loads(text)
-        return {**entity, **parsed}
+        for key in ("reason", "audience"):          # sometimes one text instead of a list
+            if isinstance(parsed.get(key), str):
+                parsed[key] = [parsed[key]]
+        if "importance" in parsed:
+            parsed["importance"] = str(parsed["importance"]).strip().capitalize()
+        return {**entity, **parsed, "name": entity["name"]}
     except urllib.error.HTTPError as e:
         if e.code == 429:
             return {**entity, "enrichment_error": "rate limited — free tier RPM/RPD exceeded, wait and retry"}

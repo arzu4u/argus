@@ -1,19 +1,22 @@
 """
 Morning Triage — answers "what should I care about today" instead of
 "here is today's data." Ranks by signals Argus genuinely has:
-CVSS severity/score, watchlist matches, source corroboration, and
+known exploitation, CVSS, watchlist matches, source corroboration, and
 new/rising entities from the history store.
 
-Deliberately does NOT claim exploit-availability or "similar to a past
-incident" — those need real data sources (a CISA KEV feed, a
-similarity method) that don't exist yet. Rather than have an LLM
+Exploitation comes from CISA's KEV list and from EPSS, never from a
+guess. Similarity to past incidents is not claimed: there is no method for it yet. Rather than have an LLM
 assert them convincingly, this module says so explicitly. See
 KNOWN_GAPS below and in HELP.md.
 """
 from __future__ import annotations
+import sqlite3
+
+from core.history_store import describe_rise
+from core.match import mentions
 
 KNOWN_GAPS = [
-    "Exploit-in-the-wild status (would need CISA KEV catalog or EPSS — not fetched yet)",
+    "Whether YOU run the affected software (Argus has no list of your systems; use the watchlist for names that you run)",
     "Similarity to past incidents (needs a similarity/clustering method over history — not built yet)",
 ]
 
@@ -23,15 +26,29 @@ SEVERITY_SCORE = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 def _cve_priority(cve: dict, watchlist: list[str]) -> dict:
     """Score + real reasons for one CVE, from data we actually have."""
     reasons = []
-    score = SEVERITY_SCORE.get(cve.get("severity", "UNKNOWN"), 0) * 10
-    score += (cve.get("score") or 0)  # raw CVSS 0-10 as a tiebreaker
+    score = 0.0
+    known = cve.get("exploited")
+    if known:
+        score += 60         # more than the best CVSS rating alone can give
+        reasons.append(f"Used by attackers: on CISA's list since {known['added']}" + (f", to be fixed by {known['due']}" if known.get("due") else ""))
+        if known["ransomware"]:
+            score += 10
+            reasons.append("Used in ransomware attacks")
+    chance = cve.get("epss")
+    if chance is not None:
+        score += 20 * chance
+        if chance >= 0.1:
+            reasons.append(f"{chance:.0%} chance of being exploited in the next 30 days (EPSS)")
+    score += SEVERITY_SCORE.get(cve.get("severity", "UNKNOWN"), 0) * 10 + (cve.get("score") or 0)
+    if cve.get("score") is not None:
+        reasons.append(f"CVSS {cve['score']} ({cve.get('severity', 'UNKNOWN')})")
+    elif not known:
+        reasons.append("Not rated yet")
 
-    reasons.append(f"CVSS {cve.get('score', 'n/a')} ({cve.get('severity', 'UNKNOWN')})")
-
-    desc = (cve.get("description") or "").lower()
-    matched_terms = [w for w in watchlist if w.lower() in desc]
+    text = " ".join([cve.get("description") or "", *cve.get("affected_products", [])])
+    matched_terms = [w for w in watchlist if mentions(w, text)]
     if matched_terms:
-        score += 15
+        score += 30
         reasons.append(f"Matches watchlist: {', '.join(matched_terms)}")
 
     return {"id": cve["id"], "score": round(score, 1), "reasons": reasons, "raw": cve}
@@ -60,9 +77,8 @@ def _entity_priority(name: str, trend: dict, source_count: int = 1) -> dict:
         score += 8
         reasons.append("First time seen")
     elif t == "rising":
-        score += 5 + min(trend.get("ratio", 1), 10)
-        reasons.append(f"Rising: {trend.get('ratio', '?')}x vs prior period "
-                        f"({trend.get('recent_count')} recent vs {trend.get('older_count')} prior)")
+        score += 5 + min(trend.get("ratio") or 1, 10)
+        reasons.append("Rising: " + describe_rise(trend))
     elif t == "falling":
         reasons.append(f"Falling: {trend.get('ratio', '?')}x vs prior period")
     elif t == "stable":
@@ -94,24 +110,26 @@ def build_triage(cve_hours: int = 24, watchlist: list[str] | None = None,
     else:
         cve_error = None
 
+    exploited = service.get_exploited(days=max(7, -(-cve_hours // 24)))
+    new_ids = {c["id"] for c in cves}
+    cves = cves + [c for c in exploited["cves"] if c["id"] not in new_ids]
+
     scored_cves = [_cve_priority(c, watchlist) for c in cves]
     scored_cves.sort(key=lambda c: c["score"], reverse=True)
 
     new_entities = []
     trending_entities = []
+    history_error = None
     try:
         new_names = service.get_new_entities(window_days=new_entity_window_days)
-        for name in new_names:
+        for name in new_names[:top_n]:
             trend = service.get_trend(name, window_days=trending_window_days)
             new_entities.append(_entity_priority(name, trend))
 
-        trending = service.get_trending(top_n=top_n * 2, window_days=trending_window_days)
-        for t in trending:
-            trend = {"trend": t["trend"], "ratio": t["ratio"],
-                      "recent_count": t["recent_count"], "older_count": t["older_count"]}
-            trending_entities.append(_entity_priority(t["entity"], trend))
-    except Exception:
-        pass  # history store may not exist yet on a fresh install — not fatal
+        for t in service.get_trending(top_n=top_n * 2, window_days=trending_window_days):
+            trending_entities.append(_entity_priority(t["entity"], t))
+    except sqlite3.Error as e:
+        history_error = str(e)
 
     trending_entities.sort(key=lambda e: e["score"], reverse=True)
 
@@ -122,4 +140,6 @@ def build_triage(cve_hours: int = 24, watchlist: list[str] | None = None,
         "trending_entities": trending_entities[:top_n],
         "known_gaps": KNOWN_GAPS,
         "cve_fetch_error": cve_error,
+        "exploited_error": exploited["problem"],
+        "history_error": history_error,
     }

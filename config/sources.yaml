@@ -19,8 +19,8 @@ sources:
     enabled: false
 
   - name: Krebs on Security
-    url: https://krebsonsecurity.com
-    kind: web
+    url: https://krebsonsecurity.com/feed/
+    kind: rss
     category: security
     weight: 0.9
 

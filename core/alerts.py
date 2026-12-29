@@ -6,12 +6,14 @@ instead of waiting for the next daily brief.
 from __future__ import annotations
 from dataclasses import dataclass
 
+from core.match import mentions
+
 SEVERITY_ORDER = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "UNKNOWN": 0}
 
 
 @dataclass
 class Alert:
-    kind: str          # "cve" | "entity_spike" | "watchlist_match"
+    kind: str          # "exploited" | "cve" | "watchlist_cve" | "watchlist_match"
     subject: str
     severity: str
     detail: str
@@ -33,17 +35,32 @@ def check_cves(cves: list[dict], threshold: str = "HIGH") -> list[Alert]:
     return alerts
 
 
-def check_watchlist(entities: list[dict], watchlist: list[str]) -> list[Alert]:
-    """Flag when a tracked term (an org, a threat actor, a product you care
-    about) shows up in freshly ingested entities."""
+def check_exploited(cves: list[dict]) -> list[Alert]:
+    """Attackers already use these, so they come first, whatever their rating says."""
+    return [Alert(kind="exploited", subject=c["id"], severity="CRITICAL", score=c.get("score"),
+                  detail=f"Used by attackers (CISA, {c['exploited']['added']}). {c['description']}"[:300])
+            for c in cves if c.get("exploited")]
+
+
+def check_watchlist_cves(cves: list[dict], watchlist: list[str]) -> list[Alert]:
+    """A CVE about something on the watchlist, also below the threshold or without a rating."""
     alerts = []
-    watch_lower = {w.lower() for w in watchlist}
-    for e in entities:
-        if e["name"].lower() in watch_lower:
-            alerts.append(Alert(
-                kind="watchlist_match",
-                subject=e["name"],
-                severity="MEDIUM",
-                detail=f"Mentioned in source: {e.get('source', 'unknown')}",
-            ))
+    for c in cves:
+        text = " ".join([c["description"], *c.get("affected_products", [])])
+        hits = [w for w in watchlist if mentions(w, text)]
+        if hits:
+            alerts.append(Alert(kind="watchlist_cve", subject=c["id"], score=c.get("score"),
+                                severity=c["severity"] if c["severity"] != "UNKNOWN" else "MEDIUM",
+                                detail=f"About {', '.join(hits)}. {c['description']}"[:300]))
     return alerts
+
+
+def check_watchlist(entities: list[dict], watchlist: list[str]) -> list[Alert]:
+    """A tracked name (organization, attacker, product) in the news that was read. One alert for each name and source."""
+    found = {}
+    for e in entities:
+        for w in watchlist:
+            if mentions(w, e["name"]):
+                found.setdefault((e["name"], e.get("source", "unknown")), e)
+    return [Alert(kind="watchlist_match", subject=name, severity="MEDIUM", detail=f"Mentioned in source: {source}")
+            for name, source in found]

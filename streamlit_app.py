@@ -12,6 +12,7 @@ import json
 from urllib.parse import quote
 import streamlit as st
 from core import service
+from core.history_store import describe_rise
 
 st.set_page_config(page_title="Argus", page_icon="🛡", layout="wide")
 st.title("🛡 Argus")
@@ -22,8 +23,13 @@ SEVERITY_STYLE = {
     "HIGH": ("🟠", "orange"),
     "MEDIUM": ("🟡", "blue"),
     "LOW": ("🟢", "green"),
+    "UNKNOWN": ("⚪", "gray"),
 }
-SEVERITY_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW")
+SEVERITY_LEVELS = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "UNKNOWN")      # new CVEs often have no rating yet
+
+
+def level_name(level: str) -> str:
+    return "Not rated" if level == "UNKNOWN" else level.title()
 
 # --- Session state setup ---
 # active_panel + panel_data persist the current view and its fetched
@@ -139,8 +145,16 @@ def render_cve_detail() -> None:
         cols[1].markdown(f"**CVSS:** {cve.get('score', 'n/a')}")
         cols[2].markdown(f"**Published:** {cve.get('published', 'n/a')}")
 
+        known = cve.get("exploited")
+        if known:
+            st.error(f"Attackers use this hole. On CISA's list since {known['added']}, to be fixed by {known['due'] or 'n/a'}."
+                     + (" Used in ransomware attacks." if known["ransomware"] else ""))
+            st.markdown(f"**What CISA asks for:** {known['action']}")
+        if cve.get("epss") is not None:
+            st.markdown(f"**Chance of exploitation in the next 30 days (EPSS):** {cve['epss']:.1%}")
+
         st.markdown("**Description**")
-        st.write(cve.get("description", "n/a"))
+        st.write(cve.get("description") or cve.get("detail") or "n/a")
 
         if cve.get("affected_products"):
             st.markdown("**Affected products** (per NVD's own reported configurations — "
@@ -169,7 +183,7 @@ def render_cve_detail() -> None:
 
         st.caption("Still not tracked, so not shown rather than guessed: whether YOU specifically "
                    "run the affected software (needs an asset inventory this tool doesn't have), "
-                   "patch availability, exploit-in-the-wild status, and detection rules (Sigma/YARA). "
+                   "patch availability, and detection rules (Sigma/YARA). "
                    "See HELP.md known gaps.")
 
         st.markdown("**Search / Ask AI**")
@@ -184,14 +198,13 @@ def severity_columns(items: list, get_severity, render_item, key: str) -> None:
     buckets = {level: [] for level in SEVERITY_LEVELS}
     for item in items:
         sev = get_severity(item).upper()
-        if sev in buckets:
-            buckets[sev].append(item)
+        buckets[sev if sev in buckets else "UNKNOWN"].append(item)
 
     active = st.session_state.severity_filter.get(key)
 
     if active:
         icon, color = SEVERITY_STYLE[active]
-        st.markdown(f"Showing {icon} :{color}[**{active.title()}**] only ({len(buckets[active])})")
+        st.markdown(f"Showing {icon} :{color}[**{level_name(active)}**] only ({len(buckets[active])})")
         if st.button("← Show all severities", key=f"{key}_reset"):
             st.session_state.severity_filter[key] = None
             st.rerun()
@@ -199,18 +212,18 @@ def severity_columns(items: list, get_severity, render_item, key: str) -> None:
             render_item(item)
         return
 
-    cols = st.columns(4)
+    cols = st.columns(len(SEVERITY_LEVELS))
     for col, level in zip(cols, SEVERITY_LEVELS):
         icon, color = SEVERITY_STYLE[level]
         with col:
-            if st.button(f"{icon} {level.title()} ({len(buckets[level])})",
+            if st.button(f"{icon} {level_name(level)} ({len(buckets[level])})",
                          key=f"{key}_{level}", use_container_width=True):
                 st.session_state.severity_filter[key] = level
                 st.rerun()
             for item in buckets[level][:5]:
                 render_item(item)
             if len(buckets[level]) > 5:
-                st.caption(f"+ {len(buckets[level]) - 5} more — click {level.title()} above")
+                st.caption(f"+ {len(buckets[level]) - 5} more — click {level_name(level)} above")
 
 
 # --- Persistent search bar ---
@@ -434,6 +447,16 @@ elif panel == "brief" and data:
                 st.markdown(f"**Action:** {f.get('recommended_action', 'n/a')}")
                 external_search_links(f["entity"])
 
+    for note in brief["notes"]:
+        st.warning(note)
+
+    if brief["exploited"]:
+        st.subheader("Used by attackers now (CISA)")
+        for x in brief["exploited"]:
+            with st.expander(f"{x['id']}, added {x['added']}" + (", ransomware" if x["ransomware"] else "")):
+                st.write(x["detail"])
+                st.markdown(f"**Fix by:** {x['due'] or 'n/a'}")
+
     if brief["cve_alerts"]:
         st.subheader("CVE Alerts")
 
@@ -466,7 +489,7 @@ elif panel == "alerts" and data:
                 score_str = f" · CVSS {a.score}" if a.score is not None else ""
                 st.markdown(f"**{a.subject}**{score_str}")
                 st.caption(a.detail[:150])
-                if a.kind == "cve":
+                if a.kind != "watchlist_match":
                     open_cve_button(a.subject, key="alerts")
         severity_columns(result["alerts"], get_severity=lambda a: a.severity,
                           render_item=render_alert, key="alerts")
@@ -481,7 +504,8 @@ elif panel == "cves" and data:
     else:
         def render_cve(c):
             with st.container(border=True):
-                st.markdown(f"**{c['id']}**  (score: {c['score']})")
+                score = "not rated yet" if c["score"] is None else f"score: {c['score']}"
+                st.markdown(f"**{c['id']}**  ({score})" + ("  :red[used by attackers]" if c.get("exploited") else ""))
                 st.caption(c["description"][:150])
                 open_cve_button(c["id"], key="cves")
         severity_columns(data["cves"], get_severity=lambda c: c["severity"],
@@ -494,6 +518,9 @@ elif panel == "triage" and data:
         st.warning("CVE data unavailable right now — continuing without it.")
         with st.expander("Technical details"):
             st.code(data["cve_fetch_error"])
+    for problem in (data["exploited_error"], data["history_error"]):
+        if problem:
+            st.warning(problem)
 
     n_investigate = len(data["investigate_cves"])
     n_ignore = data["deprioritized_cve_count"]
@@ -536,8 +563,7 @@ elif panel == "trending" and data:
         st.markdown("**Rising (last 7 days vs. prior 7 days)**")
         for t in data["trending"]:
             with st.container(border=True):
-                st.markdown(f"**{t['entity']}**  ·  {t['ratio']}x  "
-                             f"({t['recent_count']} recent vs {t['older_count']} prior)")
+                st.markdown(f"**{t['entity']}**  ·  {describe_rise(t)}")
                 external_search_links(t["entity"])
     else:
         st.info("Not enough history yet — need 3+ fetches spread across time before a rising trend "
@@ -591,4 +617,4 @@ elif panel == "today" and data:
     cols[2].metric("Most-discussed entity", top_entity)
 
     st.caption("This is a real summary of what's in Argus right now — not a forecast, and not "
-               "claiming to know about exploits or campaigns Argus hasn't actually fetched.")
+               "claiming to know about campaigns Argus hasn't actually fetched.")

@@ -11,10 +11,12 @@ not a bug to hide.
 """
 from __future__ import annotations
 
+from core.match import mentions
+
 TOPIC_KEYWORDS = {
     "AI": ["ai", "llm", "gpt", "claude", "gemini", "openai", "anthropic", "machine learning",
            "neural", "chatbot", "agent"],
-    "Cyber": ["cve", "vulnerability", "exploit", "malware", "botnet", "ransomware", "phishing",
+    "Cyber": ["cve", "vulnerability", "vulnerabilities", "exploit", "malware", "botnet", "ransomware", "phishing",
               "breach", "attack", "hacker", "cisa", "apt", "threat"],
     "Cloud": ["aws", "azure", "gcp", "cloud", "kubernetes", "docker", "s3", "lambda"],
     "Hardware": ["chip", "processor", "gpu", "cpu", "arm", "nvidia", "intel", "amd", "esp32",
@@ -37,10 +39,10 @@ def cluster_entities(entities: list[dict]) -> dict[str, list[dict]]:
     buckets["Other"] = []
 
     for e in entities:
-        haystack = f"{e.get('name', '')} {e.get('context', '')}".lower()
+        haystack = f"{e.get('name', '')} {e.get('context', '')}"
         matched = False
         for topic, keywords in TOPIC_KEYWORDS.items():
-            if any(kw in haystack for kw in keywords):
+            if any(mentions(kw, haystack) or mentions(kw + "s", haystack) for kw in keywords):
                 buckets[topic].append(e)
                 matched = True
         if not matched:
